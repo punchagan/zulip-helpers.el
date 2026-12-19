@@ -130,22 +130,13 @@ Uses EMAIL and TOKEN credentials."
 ;; Org specific helpers
 
 (defun zulip-org-get-subtree-content ()
+  "The subtree at point as GitHub-flavoured Markdown, for Zulip.
+Exported as a string, so no buffer or window changes: this also runs
+from `request.el' callbacks."
   (let ((org-export-with-toc nil)
-        (org-export-with-sub-superscripts nil)
-        (switch-to-buffer-preserve-window-point t)
-        (buf (current-buffer))
-        (p (point))
-        content)
-    (org-gfm-export-as-markdown nil t t)
-    (setq content (progn
-                    (goto-char (point-min))
-                    (while (re-search-forward "\\\\\\([*#_]\\)" nil t)
-                      (replace-match "\\1"))
-                    (org-no-properties (buffer-string))))
-    (kill-buffer)
-    (switch-to-buffer-other-window buf)
-    (goto-char p)
-    content))
+        (org-export-with-sub-superscripts nil))
+    (replace-regexp-in-string "\\\\\\([*#_]\\)" "\\1"
+                              (org-no-properties (org-export-as 'gfm t t)))))
 
 (defun zulip-org-send-message-subtree ()
   (let* ((realm (org-entry-get (point) "ZULIP_REALM"))
@@ -158,8 +149,13 @@ Uses EMAIL and TOKEN credentials."
          (to (or send-to stream))
          (type (if send-to "private" "stream"))
          (topic (org-entry-get (point) "ZULIP_TOPIC"))
-         (message (zulip-org-get-subtree-content)))
-    (zulip-send-message realm email token to topic message type #'zulip-org-send-success-hook)))
+         (message (zulip-org-get-subtree-content))
+         (marker (point-marker)))
+    (zulip-send-message realm email token to topic message type
+                        (cl-function
+                         (lambda (&key data &allow-other-keys)
+                           (org-with-point-at marker
+                             (zulip-org-send-success-hook :data data)))))))
 
 (defun zulip-org-update-message-subtree ()
   (let* ((realm (org-entry-get (point) "ZULIP_REALM"))
@@ -339,21 +335,25 @@ recipient, prompting for each in turn as each prior choice's data
 comes back from the API. A guided version of calling
 `zulip-org-set-realm-subtree' followed by either
 `zulip-org-set-stream-subtree' + `zulip-org-set-topic-subtree', or
-`zulip-org-set-send-to-subtree', one at a time by hand."
+`zulip-org-set-send-to-subtree', one at a time by hand.
+
+The properties go on the subtree at point when this is called, even
+if point has moved by the time the API answers."
   (interactive)
-  (let* ((realm (zulip--select-realm))
+  (let* ((marker (point-marker))
+         (realm (zulip--select-realm))
          (config-path (zulip--get-config-path realm))
          (auth (zulip--parse-config config-path))
          (email (car auth))
          (token (cadr auth))
          (type (zulip--completing-read "Message type: " '("Stream" "Private"))))
-    (org-set-property "ZULIP_REALM" realm)
+    (org-with-point-at marker (org-set-property "ZULIP_REALM" realm))
     (cl-labels
         ((topic-step (&key data &allow-other-keys)
            (let* ((topics (cdr (assoc 'topics data)))
                   (names (mapcar (lambda (topic) (cdr (assoc 'name topic))) topics))
                   (topic (zulip--completing-read "Topic: " names)))
-             (org-set-property "ZULIP_TOPIC" topic)))
+             (org-with-point-at marker (org-set-property "ZULIP_TOPIC" topic))))
          (stream-id-step (&key data &allow-other-keys)
            (let ((stream-id (cdr (assoc 'stream_id data))))
              (zulip-get-stream-topics realm email token stream-id #'topic-step)))
@@ -361,7 +361,7 @@ comes back from the API. A guided version of calling
            (let* ((streams (cdr (assoc 'streams data)))
                   (names (mapcar (lambda (stream) (cdr (assoc 'name stream))) streams))
                   (stream (zulip--completing-read "Stream: " names)))
-             (org-set-property "ZULIP_STREAM" stream)
+             (org-with-point-at marker (org-set-property "ZULIP_STREAM" stream))
              (zulip-get-stream-id realm email token stream #'stream-id-step)))
          (user-step (&key data &allow-other-keys)
            (let* ((users (cdr (assoc 'members data)))
@@ -370,7 +370,7 @@ comes back from the API. A guided version of calling
                                  users))
                   (user (zulip--completing-read "User: " names))
                   (user-email (cdr (assoc user names))))
-             (org-set-property "ZULIP_SEND_TO" user-email))))
+             (org-with-point-at marker (org-set-property "ZULIP_SEND_TO" user-email)))))
       (if (string= type "Stream")
           (zulip-get-all-streams realm email token #'stream-step)
         (zulip-get-users realm email token #'user-step)))))
